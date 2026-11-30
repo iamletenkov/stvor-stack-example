@@ -14,7 +14,7 @@
 тег v1.2.3 ─► CI: тесты ─► образы linux/amd64 + linux/arm64 ─► registry.<домен>/stacks/<слаг>/{api,web}:1.2.3
                                                                        │ digest манифеста каждой платформы
               файлы релиза на вариант (amd64, arm64) ◄─────────────────┘
-              stvor-stack-publish.sh ─► POST https://<портал>/api/stack-ci/v1/releases ─► релиз «Доступен»
+              stvor-stack-publish.sh ─► POST https://<портал>/api/project-ci/v1/releases ─► релиз «Доступен»
 портал: назначение роботам ─► агент робота: pull по digest, docker compose up, окно проверки здоровья, при неудаче — откат
 ```
 

@@ -20,7 +20,7 @@
 #   2. пишет `SHA256SUMS` всех отправляемых файлов;
 #   3. проверяет каждый образ `stacks/<слаг>/…@sha256:…` из `release.json` в реестре по digest (`HEAD` манифеста под
 #      логином `ci`; docker не нужен — вся сеть через curl);
-#   4. регистрирует релиз: `POST <адрес>/api/stack-ci/v1/releases` (multipart, часть на файл).
+#   4. регистрирует релиз: `POST <адрес>/api/project-ci/v1/releases` (multipart, часть на файл).
 #
 # Коды выхода: 0 — релиз зарегистрирован (201) или уже был с теми же байтами (200); 2 — ошибка ввода; 3 — релиз не
 # принят (422 с причинами, 409, 413, образа нет в реестре); 4 — ключ не принят (401/403); 5 — сеть, 5xx, 503.
@@ -162,7 +162,7 @@ check_images() {
 register() {
   set --
   for _file in $FILES SHA256SUMS; do set -- "$@" -F "$_file=@$_file"; done
-  if ! _status=$(http "$WORK/post" --max-time 600 "$@" "$BASE/api/stack-ci/v1/releases"); then
+  if ! _status=$(http "$WORK/post" --max-time 600 "$@" "$BASE/api/project-ci/v1/releases"); then
     die 5 "портал $BASE недоступен — повторите тем же каталогом (те же байты дадут 200)"
   fi
   case $_status in
@@ -359,7 +359,7 @@ self_test() {
   st_has "образ проверен HEAD по digest" "HEAD https://registry.stvor.test/v2/stacks/demo/app/manifests/$ST_DIGEST" \
     "$ST/calls.log"
   st_has "регистрация с частями файлов" \
-    "POST https://stvor.test/api/stack-ci/v1/releases release.json compose.yaml parameters.yaml CHANGELOG.md SHA256SUMS" \
+    "POST https://stvor.test/api/project-ci/v1/releases release.json compose.yaml parameters.yaml CHANGELOG.md SHA256SUMS" \
     "$ST/calls.log"
   _before=$(sha256_of "$ST/rel/release.json")
 
