@@ -6,7 +6,7 @@
 # Файл плоский: без build, include, extends, env_file, name и bind-mount исходников. Образы — только по digest.
 services:
   api:
-    image: ${STACK_REGISTRY:?}/stacks/__STACK__/api:__VERSION__@__API_DIGEST__
+    image: ${STACK_REGISTRY:?}/projects/__STACK__/api:__VERSION__@__API_DIGEST__
     pull_policy: never
     user: "10001:10001"
     restart: unless-stopped
@@ -27,7 +27,7 @@ services:
       options: {max-size: "1m", max-file: "2"}
 
   web:
-    image: ${STACK_REGISTRY:?}/stacks/__STACK__/web:__VERSION__@__WEB_DIGEST__
+    image: ${STACK_REGISTRY:?}/projects/__STACK__/web:__VERSION__@__WEB_DIGEST__
     pull_policy: never
     user: "10001:10001"
     restart: unless-stopped

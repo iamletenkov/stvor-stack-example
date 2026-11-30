@@ -14,6 +14,8 @@ on:
       - .github/workflows/demo-images.yml
       - scripts/demo-images.sh
       - scripts/release.sh
+      - scripts/test-release.sh
+      - stvor-stack-publish.sh
       - release/**
       - demo/**
       - api/**
@@ -44,6 +46,11 @@ jobs:
       - name: Самопроверка скрипта
         run: sh scripts/demo-images.sh --self-test
 
+      - name: Проверка публикации и шаблонов
+        run: |
+          sh scripts/test-release.sh
+          sh stvor-stack-publish.sh --self-test
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Тесты и сборка трёх версий без отправки
@@ -66,6 +73,11 @@ jobs:
 
       - name: Самопроверка скрипта
         run: sh scripts/demo-images.sh --self-test
+
+      - name: Проверка публикации и шаблонов
+        run: |
+          sh scripts/test-release.sh
+          sh stvor-stack-publish.sh --self-test
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 

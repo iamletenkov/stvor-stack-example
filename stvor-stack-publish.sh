@@ -1,14 +1,14 @@
 #!/bin/sh
-# stvor-stack-publish.sh — публикация релиза стека в Stvor из CI или вручную.
+# stvor-stack-publish.sh — публикация релиза проекта в Stvor из CI или вручную.
 #
-# Отдаётся порталом только сессией (`GET /api/stacks/publish-script`, ADR-0047: анонимного пути нет); один скрипт на
-# любой стек. Образы к запуску уже отправлены в реестр (`docker buildx build … --push` в `registry.<домен>/stacks/<слаг>/`).
+# Отдаётся порталом только сессией (`GET /api/projects/publish-script`, ADR-0047: анонимного пути нет); один скрипт на
+# любой проект. Образы к запуску уже отправлены в реестр (`docker buildx build … --push` в `registry.<домен>/projects/<слаг>/`).
 #
 #   STVOR_STACK_KEY=sck_… stvor-stack-publish.sh --url https://<домен> --stack <слаг> --version <semver> \
 #       [--variant <вариант>] [--dir <каталог релиза>]
 #   stvor-stack-publish.sh --self-test
 #
-# Ключ стека (CI или личный) — только из переменной окружения STVOR_STACK_KEY: аргумент с `sck_` — отказ, ключ не
+# Ключ проекта (CI или личный) — только из переменной окружения STVOR_STACK_KEY: аргумент с `sck_` — отказ, ключ не
 # печатается и не попадает в argv процессов — curl получает его конфигом со stdin (`--config -`). Трассировки shell нет.
 #
 # Каталог релиза (по умолчанию — текущий): `compose.yaml`, `CHANGELOG.md`, при наличии `parameters.yaml` и
@@ -18,7 +18,7 @@
 # отправляет те же байты. Скрипт:
 #   1. сверяет `stack`, `variant`, `version` и суммы `compose.yaml`/`parameters.yaml` в `release.json`;
 #   2. пишет `SHA256SUMS` всех отправляемых файлов;
-#   3. проверяет каждый образ `stacks/<слаг>/…@sha256:…` из `release.json` в реестре по digest (`HEAD` манифеста под
+#   3. проверяет каждый образ `projects/<слаг>/…@sha256:…` из `release.json` в реестре по digest (`HEAD` манифеста под
 #      логином `ci`; docker не нужен — вся сеть через curl);
 #   4. регистрирует релиз: `POST <адрес>/api/project-ci/v1/releases` (multipart, часть на файл).
 #
@@ -54,7 +54,7 @@ usage() {
       [--variant <вариант>] [--dir <каталог релиза>]
   stvor-stack-publish.sh --self-test
 
-Ключ стека — только переменной окружения STVOR_STACK_KEY (masked-переменная CI), не аргументом.
+Ключ проекта — только переменной окружения STVOR_STACK_KEY (masked-переменная CI), не аргументом.
 Коды выхода: 0 — зарегистрирован; 2 — ввод; 3 — релиз не принят; 4 — ключ не принят; 5 — сеть или реестр.
 EOF
 }
@@ -127,9 +127,12 @@ check_release_json() {
     grep -Fq "sha256:$(sha256_of parameters.yaml)" release.json \
       || die 2 "release.json: parameters.digest не равен sha256 файла parameters.yaml"
   fi
-  IMAGES=$(grep -Eo "stacks/$STACK/[a-z0-9]+([._-]+[a-z0-9]+)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}" \
+  if grep -Eq '"stacks/[^"]+@sha256:[0-9a-f]{64}"' release.json; then
+    die 2 "release.json: образы должны принадлежать projects/$STACK/"
+  fi
+  IMAGES=$(grep -Eo "projects/$STACK/[a-z0-9]+([._-]+[a-z0-9]+)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}" \
     release.json | sort -u) || true
-  [ -n "$IMAGES" ] || die 2 "release.json: нет образов stacks/$STACK/<сервис>[:<тег>]@sha256:<digest>"
+  [ -n "$IMAGES" ] || die 2 "release.json: нет образов projects/$STACK/<сервис>[:<тег>]@sha256:<digest>"
 }
 
 write_sums() {
@@ -152,7 +155,7 @@ check_images() {
     fi
     case $_status in
       200) say "образ есть в реестре: $_ref" ;;
-      401 | 403) die 4 "реестр не принял ключ для $_repo ($_status): проверьте STVOR_STACK_KEY и стек" ;;
+      401 | 403) die 4 "реестр не принял ключ для $_repo ($_status): проверьте STVOR_STACK_KEY и проект" ;;
       404) die 3 "образа нет в реестре: $_ref — сначала отправьте его (docker buildx build … --push)" ;;
       *) die 5 "реестр ответил $_status на $_ref — повторите позже" ;;
     esac
@@ -174,7 +177,7 @@ register() {
       ;;
     401 | 403)
       show_body "$WORK/post"
-      die 4 "портал не принял ключ ($_status): ключ не отозван, стек и срок личного ключа, право «Стеки»"
+      die 4 "портал не принял ключ ($_status): ключ не отозван, проект и срок личного ключа, право «Проекты»"
       ;;
     404) die 2 "по адресу $BASE нет регистрации релизов — проверьте --url" ;;
     422 | 409 | 413 | 400)
@@ -223,8 +226,8 @@ publish() {
     matches "$VARIANT" "$VARIANT_RE" || die 2 "--variant: a-z, 0-9, «.», «_», «-», до 40 знаков"
   fi
   KEY=${STVOR_STACK_KEY-}
-  [ -n "$KEY" ] || die 2 "задайте ключ стека переменной окружения STVOR_STACK_KEY"
-  matches "$KEY" "$KEY_RE" || die 2 "STVOR_STACK_KEY: это не ключ стека (ожидается sck_…)"
+  [ -n "$KEY" ] || die 2 "задайте ключ проекта переменной окружения STVOR_STACK_KEY"
+  matches "$KEY" "$KEY_RE" || die 2 "STVOR_STACK_KEY: это не ключ проекта (ожидается sck_…)"
   for _tool in curl sha256sum grep sed sort date; do
     command -v "$_tool" >/dev/null 2>&1 || die 2 "нужна программа $_tool"
   done
@@ -322,7 +325,7 @@ EOF
   chmod +x "$ST/bin/curl" "$ST/bin/docker"
   _a=aaaaaaaaaaaaaaaa
   ST_DIGEST=sha256:$_a$_a$_a$_a
-  printf 'services:\n  app:\n    image: registry.stvor.test/stacks/demo/app:1.0.0@%s\n' "$ST_DIGEST" >"$ST/rel/compose.yaml"
+  printf 'services:\n  app:\n    image: registry.stvor.test/projects/demo/app:1.0.0@%s\n' "$ST_DIGEST" >"$ST/rel/compose.yaml"
   printf 'parameters: []\n' >"$ST/rel/parameters.yaml"
   printf '# 1.0.0\n\nПервый релиз.\n' >"$ST/rel/CHANGELOG.md"
   cat >"$ST/rel/release.template.json" <<EOF
@@ -333,7 +336,7 @@ EOF
   "version": "__VERSION__",
   "release_counter": 1,
   "created_at": "__CREATED_AT__",
-  "images": ["stacks/demo/app:1.0.0@$ST_DIGEST"],
+  "images": ["projects/demo/app:1.0.0@$ST_DIGEST"],
   "compose": {"file": "compose.yaml", "digest": "__COMPOSE_DIGEST__"},
   "parameters": {"file": "parameters.yaml", "digest": "__PARAMETERS_DIGEST__"}
 }
@@ -356,7 +359,7 @@ self_test() {
   _verify=0
   (cd "$ST/rel" && sha256sum -c SHA256SUMS >/dev/null 2>&1) || _verify=$?
   st_check "SHA256SUMS сходится" 0 "$_verify"
-  st_has "образ проверен HEAD по digest" "HEAD https://registry.stvor.test/v2/stacks/demo/app/manifests/$ST_DIGEST" \
+  st_has "образ проверен HEAD по digest" "HEAD https://registry.stvor.test/v2/projects/demo/app/manifests/$ST_DIGEST" \
     "$ST/calls.log"
   st_has "регистрация с частями файлов" \
     "POST https://stvor.test/api/project-ci/v1/releases release.json compose.yaml parameters.yaml CHANGELOG.md SHA256SUMS" \
@@ -366,7 +369,7 @@ self_test() {
   st_run "повтор 200 — успех" 0 FAKE_POST_CODE=200 "$@"
   st_check "повтор не переписал release.json" "$_before" "$(sha256_of "$ST/rel/release.json")"
   st_run "422 — код 3" 3 FAKE_POST_CODE=422 \
-    FAKE_POST_BODY='{"code":"stacks.release_rejected","message":"Релиз не принят","reasons":[{"code":"sum_mismatch","field":"SHA256SUMS","detail":"сумма не сходится"}]}' \
+    FAKE_POST_BODY='{"code":"projects.release_rejected","message":"Релиз не принят","reasons":[{"code":"sum_mismatch","field":"SHA256SUMS","detail":"сумма не сходится"}]}' \
     "$@"
   st_has "422 — причины напечатаны" "sum_mismatch" "$ST/out"
   st_run "409 — код 3" 3 FAKE_POST_CODE=409 "$@"
@@ -376,7 +379,7 @@ self_test() {
   st_run "образа нет — код 3" 3 FAKE_HEAD_CODE=404 "$@"
   st_lacks "без образа регистрации нет" "POST " "$ST/calls.log"
   st_run "реестр 401 — код 4" 4 FAKE_HEAD_CODE=401 "$@"
-  st_run "чужой стек в release.json — код 2" 2 sh "$SELF" --url https://stvor.test --stack other --version 1.0.0 \
+  st_run "чужой проект в release.json — код 2" 2 sh "$SELF" --url https://stvor.test --stack other --version 1.0.0 \
     --dir "$ST/rel"
   st_run "ключ аргументом — код 2" 2 sh "$SELF" --url https://stvor.test --stack demo --version "$ST_KEY"
   st_lacks "ключ из аргумента не напечатан" "$ST_KEY" "$ST/out"
@@ -390,6 +393,15 @@ self_test() {
   st_lacks "ключа нет в выводе" "$ST_KEY" "$ST/all.out"
   if [ -e "$ST/docker.log" ]; then st_check "docker не вызывался" no yes; else st_check "docker не вызывался" no no; fi
 
+  mkdir "$ST/legacy"
+  cp "$ST/rel/"* "$ST/legacy/"
+  sed 's#projects/#stacks/#g' "$ST/rel/compose.yaml" >"$ST/legacy/compose.yaml"
+  sed 's#projects/#stacks/#g' "$ST/rel/release.template.json" >"$ST/legacy/release.template.json"
+  rm "$ST/legacy/release.json"
+  set -- sh "$SELF" --url https://stvor.test --stack demo --version 1.0.0 --variant amd64 --dir "$ST/legacy"
+  st_run "пакет с прежним путём отклонён" 2 "$@"
+  st_lacks "отклонённый пакет не отправлен" "POST " "$ST/calls.log"
+
   if [ "$ST_FAILS" -gt 0 ]; then
     printf 'self-test: FAIL (%s из %s)\n' "$ST_FAILS" "$ST_RUNS"
     exit 1
@@ -400,7 +412,7 @@ self_test() {
 main() {
   for _arg in "$@"; do
     case $_arg in
-      *sck_*) die 2 "ключ стека в аргументах не принимается — передайте его переменной окружения STVOR_STACK_KEY" ;;
+      *sck_*) die 2 "ключ проекта в аргументах не принимается — передайте его переменной окружения STVOR_STACK_KEY" ;;
     esac
   done
   if [ "$#" -eq 1 ] && [ "$1" = --self-test ]; then

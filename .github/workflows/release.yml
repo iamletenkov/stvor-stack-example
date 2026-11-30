@@ -1,11 +1,11 @@
-# Выпуск стека в Stvor по тегу v<версия> (или вручную — «Run workflow» на том же теге).
+# Выпуск проекта в Stvor по тегу v<версия> (или вручную — «Run workflow» на том же теге).
 # Задание images собирает и отправляет образы обеих архитектур, задание publish регистрирует релиз скриптом
 # stvor-stack-publish.sh из корня репозитория. Повтор только publish отправляет те же байты (ответ 200).
 #
 # Настройки репозитория (Settings → Secrets and variables → Actions или окружение stvor-release):
 #   vars.STVOR_URL        https://stvor.example.com — адрес портала
-#   vars.STVOR_STACK      слаг стека
-#   secrets.STVOR_STACK_KEY  ключ CI стека sck_… (скрипт читает его только из переменной окружения STVOR_STACK_KEY)
+#   vars.STVOR_STACK      слаг проекта
+#   secrets.STVOR_STACK_KEY  ключ CI проекта sck_… (скрипт читает его только из переменной окружения STVOR_STACK_KEY)
 #   vars.STVOR_COUNTER_OFFSET  необязательно: прибавка к номеру запуска в release_counter
 # created_at релиза — время коммита тега (умолчание scripts/release.sh render).
 name: release
@@ -18,7 +18,7 @@ on:
 permissions:
   contents: read
 
-# Релизы стека — по одному: счётчик версий растёт, варианты версии публикуются до следующей версии.
+# Релизы проекта — по одному: счётчик версий растёт, варианты версии публикуются до следующей версии.
 concurrency:
   group: stvor-stack-release
   cancel-in-progress: false
@@ -49,10 +49,11 @@ jobs:
       - name: Скрипт публикации на месте
         run: |
           test -f stvor-stack-publish.sh || {
-            echo "::error::Нет stvor-stack-publish.sh в корне (он входит в шаблон): верните файл или скачайте его в портале — стек → «Публикация» → «Скачать скрипт»"
+            echo "::error::Нет stvor-stack-publish.sh в корне (он входит в шаблон): верните файл или скачайте его в портале — проект → «Публикация» → «Скачать скрипт»"
             exit 2
           }
           sh ./stvor-stack-publish.sh --self-test
+          sh scripts/test-release.sh
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
