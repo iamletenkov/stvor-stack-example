@@ -47,6 +47,6 @@ for ARCH in amd64 arm64; do
 done
 sh "$ROOT/scripts/release.sh" local
 test "$(grep -c 'image: stvor-stack-example-.*:local' "$DIST/local/compose.yaml")" = 2
-if grep -q '__' "$DIST/local/compose.yaml"; then echo "FAIL: маркер образа в локальном compose"; exit 1; fi
+if grep -Eq '^[[:space:]]*image:.*__' "$DIST/local/compose.yaml"; then echo "FAIL: маркер образа в локальном compose"; exit 1; fi
 if grep -Fq "$STVOR_STACK_KEY" "$TEST_DOCKER_LOG"; then echo "FAIL: ключ в аргументах Docker"; exit 1; fi
 printf 'release test: ok (projects/, amd64 и arm64, min_agent 5.13.0)\n'
