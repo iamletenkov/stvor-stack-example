@@ -1,5 +1,5 @@
 #!/bin/sh
-# release.sh — сборка, проверка и публикация релиза стека-примера в Stvor. Одни и те же шаги вызывают
+# release.sh — сборка, проверка и публикация релиза проекта-примера в Stvor. Одни и те же шаги вызывают
 # .github/workflows/release.yml, .gitlab-ci.yml и человек при ручном выпуске (README, «Выпуск без CI»).
 #
 #   scripts/release.sh test               тесты api и web — стадия test Dockerfile, без сети
@@ -7,13 +7,13 @@
 #   scripts/release.sh render             dist/<arch>/: compose.yaml, release.template.json, parameters.yaml, CHANGELOG.md
 #   scripts/release.sh publish            ./stvor-stack-publish.sh по каждому варианту, ответы — dist/<arch>.response.json
 #   scripts/release.sh all                test + images + render + publish (ручной выпуск)
-#   scripts/release.sh local              сборка под свою архитектуру и запуск стека на этой машине, без реестра
+#   scripts/release.sh local              сборка под свою архитектуру и запуск проекта на этой машине, без реестра
 #
 # Окружение:
 #   VERSION            SemVer без «v» (1.0.0); в CI — из тега v1.0.0
 #   STVOR_URL          https://stvor.example.com — адрес портала; реестр — registry.<хост портала>[:порт]
-#   STVOR_STACK        слаг стека — раздел реестра stacks/<слаг>/
-#   STVOR_STACK_KEY    ключ стека sck_… (images, publish); только переменной окружения, не аргументом
+#   STVOR_STACK        слаг проекта — раздел реестра projects/<слаг>/
+#   STVOR_STACK_KEY    ключ проекта sck_… (images, publish); только переменной окружения, не аргументом
 #   RELEASE_COUNTER    release_counter (render): целое ≥ 1, общий для всех вариантов версии и растущий от версии
 #                      к версии; STVOR_COUNTER_OFFSET (необязательно) прибавляется к нему
 #   CREATED_AT         created_at (render), UTC 2026-11-22T10:00:00Z (ISO 8601 со смещением приводится к UTC);
@@ -62,7 +62,7 @@ need_version() {
 
 need_stack() {
   STVOR_STACK=${STVOR_STACK:-}
-  matches "$STVOR_STACK" "$SLUG_RE" || die "STVOR_STACK: слаг стека — a-z, 0-9 и «-», 2…40 знаков"
+  matches "$STVOR_STACK" "$SLUG_RE" || die "STVOR_STACK: слаг проекта — a-z, 0-9 и «-», 2…40 знаков"
 }
 
 need_url() {
@@ -74,8 +74,8 @@ need_url() {
 
 need_key() {
   STVOR_STACK_KEY=${STVOR_STACK_KEY:-}
-  [ -n "$STVOR_STACK_KEY" ] || die "задайте ключ стека переменной окружения STVOR_STACK_KEY (в CI — masked-секрет)"
-  matches "$STVOR_STACK_KEY" "$KEY_RE" || die "STVOR_STACK_KEY: это не ключ стека (ожидается sck_…)"
+  [ -n "$STVOR_STACK_KEY" ] || die "задайте ключ проекта переменной окружения STVOR_STACK_KEY (в CI — masked-секрет)"
+  matches "$STVOR_STACK_KEY" "$KEY_RE" || die "STVOR_STACK_KEY: это не ключ проекта (ожидается sck_…)"
 }
 
 # Архитектуры из PLATFORMS: linux/amd64,linux/arm64 → amd64 arm64.
@@ -107,7 +107,7 @@ cmd_test() {
 # Сборка и push одного сервиса; при «blob unknown to registry» — один повтор той же командой.
 push_image() {
   _svc=$1
-  _ref=$REGISTRY/stacks/$STVOR_STACK/$_svc:$VERSION
+  _ref=$REGISTRY/projects/$STVOR_STACK/$_svc:$VERSION
   set -- --platform "$PLATFORMS" --provenance=mode=max --build-arg "DEMO_VERSION=$VERSION" \
     --label "org.opencontainers.image.version=$VERSION"
   if [ -n "${SOURCE_REPO:-}" ]; then set -- "$@" --label "org.opencontainers.image.source=$SOURCE_REPO"; fi
@@ -137,8 +137,8 @@ cmd_images() {
   trap 'docker logout "$REGISTRY" >/dev/null 2>&1 || true' EXIT
   for _svc in $SERVICES; do
     push_image "$_svc"
-    # Индекс тега: из него render берёт digest манифеста каждой платформы. GET манифеста ключу стека разрешён.
-    docker buildx imagetools inspect --raw "$REGISTRY/stacks/$STVOR_STACK/$_svc:$VERSION" >"$DIST/index-$_svc.json"
+    # Индекс тега: из него render берёт digest манифеста каждой платформы. GET манифеста ключу проекта разрешён.
+    docker buildx imagetools inspect --raw "$REGISTRY/projects/$STVOR_STACK/$_svc:$VERSION" >"$DIST/index-$_svc.json"
     say "образ $_svc:$VERSION отправлен, индекс — dist/index-$_svc.json"
   done
 }
@@ -238,7 +238,7 @@ cmd_publish() {
   need_url
   need_key
   [ -f "$PUBLISH_SCRIPT" ] || die "нет stvor-stack-publish.sh в корне репозитория (он входит в шаблон) — верните файл" \
-    "или скачайте его в портале: стек → вкладка «Публикация» → «Скачать скрипт»"
+    "или скачайте его в портале: проект → вкладка «Публикация» → «Скачать скрипт»"
   for _arch in $(arches); do
     [ -d "$DIST/$_arch" ] || die "нет $DIST/$_arch — сначала scripts/release.sh render"
     say "публикация варианта $_arch"
@@ -262,7 +262,7 @@ cmd_local() {
   for _svc in $SERVICES; do
     say "сборка $_svc для этой машины"
     docker buildx build --load --build-arg "DEMO_VERSION=$VERSION" -t "stvor-stack-example-$_svc:local" "$ROOT/$_svc"
-    set -- "$@" -e "s|[$]{STACK_REGISTRY:?}/stacks/__STACK__/$_svc:__VERSION__@__$(upper "$_svc")_DIGEST__|stvor-stack-example-$_svc:local|"
+    set -- "$@" -e "s|[$]{STACK_REGISTRY:?}/projects/__STACK__/$_svc:__VERSION__@__$(upper "$_svc")_DIGEST__|stvor-stack-example-$_svc:local|"
   done
   sed "$@" "$ROOT/release/compose.release.yaml" >"$_out/compose.yaml"
   if grep -Eq '__[A-Z0-9_]+__' "$_out/compose.yaml"; then die "в $_out/compose.yaml остались маркеры"; fi
@@ -283,7 +283,7 @@ EOF
   set -- docker compose -p "$_project" --env-file "$_out/stack.env" -f "$_out/compose.yaml"
   "$@" config -q
   "$@" up -d --wait --pull never --no-build
-  say "стек запущен: http://127.0.0.1:18080/ (остановить: docker compose -p $_project -f dist/local/compose.yaml down)"
+  say "проект запущен: http://127.0.0.1:18080/ (остановить: docker compose -p $_project -f dist/local/compose.yaml down)"
   if command -v curl >/dev/null 2>&1; then curl -fsS http://127.0.0.1:18080/ >/dev/null && say "страница отвечает 200"; fi
 }
 
@@ -293,7 +293,7 @@ usage() {
 
 main() {
   for _arg in "$@"; do
-    case $_arg in *sck_*) die "ключ стека в аргументах не принимается — только переменная STVOR_STACK_KEY" ;; esac
+    case $_arg in *sck_*) die "ключ проекта в аргументах не принимается — только переменная STVOR_STACK_KEY" ;; esac
   done
   [ "$#" -eq 1 ] || {
     usage >&2
