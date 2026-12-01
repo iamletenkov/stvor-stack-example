@@ -16,6 +16,8 @@ services:
     secrets: [api_token]
     volumes:
       - demo-data:/data
+    ports:
+      - "0.0.0.0:18082:8080"
     healthcheck:
       test: ["CMD", "python3", "/app/server.py", "--healthcheck"]
       interval: 5s
@@ -35,7 +37,7 @@ services:
       api:
         condition: service_healthy
     ports:
-      - "127.0.0.1:18080:8080"
+      - "0.0.0.0:18080:8080"
     healthcheck:
       test: ["CMD", "node", "/app/server.js", "--healthcheck"]
       interval: 5s
