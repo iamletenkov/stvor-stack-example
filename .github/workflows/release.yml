@@ -2,7 +2,7 @@
 # Задание images собирает и отправляет образы обеих архитектур, задание publish регистрирует релиз скриптом
 # stvor-stack-publish.sh из корня репозитория. Повтор только publish отправляет те же байты (ответ 200).
 #
-# Настройки репозитория (Settings → Secrets and variables → Actions или окружение stvor-release):
+# Настройки репозитория (Settings → Secrets and variables → Actions):
 #   vars.STVOR_URL        https://stvor.example.com — адрес портала
 #   vars.STVOR_STACK      слаг проекта
 #   secrets.STVOR_STACK_KEY  ключ CI проекта sck_… (скрипт читает его только из переменной окружения STVOR_STACK_KEY)
@@ -18,8 +18,8 @@ on:
   workflow_call:
     secrets:
       STVOR_STACK_KEY:
-        description: Ключ CI проекта. Можно также задать в окружении stvor-release вызывающего репозитория.
-        required: false
+        description: Ключ CI проекта.
+        required: true
 
 permissions:
   contents: read
@@ -37,7 +37,6 @@ env:
 jobs:
   images:
     runs-on: ubuntu-latest
-    environment: stvor-release
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,6 +47,10 @@ jobs:
         run: |
           if [ "$GITHUB_REF_TYPE" != tag ]; then
             echo "::error::Запускайте на теге v<версия>: сейчас $GITHUB_REF_TYPE $GITHUB_REF_NAME"
+            exit 2
+          fi
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Требуется тег вида v1.2.3 или v1.2.3-rc.1"
             exit 2
           fi
           echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
@@ -100,7 +103,6 @@ jobs:
   publish:
     needs: images
     runs-on: ubuntu-latest
-    environment: stvor-release
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
