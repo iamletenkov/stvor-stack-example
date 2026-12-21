@@ -22,7 +22,7 @@ export STVOR_STACK=demo STVOR_URL=https://portal.example
 STVOR_STACK_KEY="sck_$(printf 'testkey%.0s' 1 2 3 4)"
 export STVOR_STACK_KEY
 export SOURCE_REPO=https://github.com/example/demo SOURCE_COMMIT=0000000000000000000000000000000000000001
-export STVOR_COUNTER_OFFSET=0 RELEASE_COUNTER=7 CREATED_AT=2026-11-30T00:00:00Z PLATFORMS=linux/amd64,linux/arm64
+export STVOR_COUNTER_OFFSET=0 RELEASE_COUNTER=7 CREATED_AT=2026-11-30T03:00:00.780+03:00 PLATFORMS=linux/amd64,linux/arm64
 AMD="sha256:$(printf '%064d' 1)"
 ARM="sha256:$(printf '%064d' 2)"
 cat >"$TEST_OCI_INDEX" <<EOF
@@ -42,7 +42,7 @@ for ARCH in amd64 arm64; do
   DIGEST=$AMD
   if [ "$ARCH" = arm64 ]; then DIGEST=$ARM; fi
   jq -e --arg arch "$ARCH" --arg digest "$DIGEST" '
-    .compat.arch == $arch and .release_counter == 7
+    .compat.arch == $arch and .release_counter == 7 and .created_at == "2026-11-30T00:00:00Z"
     and (.compat.min_agent | split(".") | map(tonumber)) >= [5,13,0]
     and all(.images[]; startswith("projects/demo/") and endswith("@" + $digest))
     and ([.components[].image] | sort) == (.images | sort)

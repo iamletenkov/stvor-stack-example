@@ -250,7 +250,7 @@ cmd_publish() {
   need_url
   need_key
   [ -f "$PUBLISH_SCRIPT" ] || die "нет stvor-stack-publish.sh в корне репозитория (он входит в шаблон) — верните файл" \
-    "или скачайте его в портале: проект → вкладка «Публикация» → «Скачать скрипт»"
+    "или скачайте его в портале: проект → вкладка «Публикация» → «Как публиковать» → «Скачать»"
   for _arch in $(arches); do
     [ -d "$DIST/$_arch" ] || die "нет $DIST/$_arch — сначала scripts/release.sh render"
     say "публикация варианта $_arch"

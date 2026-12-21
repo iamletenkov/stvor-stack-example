@@ -6,7 +6,7 @@
 
 ## Проверка на своей машине
 
-Нужны Git, GNU Make, Docker Engine с Buildx и Compose v2, jq, curl, ShellCheck и sha256sum.
+Нужны Git, GNU Make, Docker Engine с Buildx и Compose v2, jq, curl, ShellCheck и GNU coreutils.
 Проверьте доступ к базовым образам из Dockerfile. Доступ к порталу пока не требуется.
 
 ```sh

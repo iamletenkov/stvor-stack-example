@@ -58,7 +58,7 @@ jobs:
       - name: Скрипт публикации на месте
         run: |
           test -f stvor-stack-publish.sh || {
-            echo "::error::Нет stvor-stack-publish.sh в корне (он входит в шаблон): верните файл или скачайте его в портале — проект → «Публикация» → «Скачать скрипт»"
+            echo "::error::Нет stvor-stack-publish.sh в корне (он входит в шаблон): верните файл или скачайте его в портале — проект → «Публикация» → «Как публиковать» → «Скачать»"
             exit 2
           }
           sh ./stvor-stack-publish.sh --self-test
