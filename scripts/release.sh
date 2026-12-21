@@ -1,8 +1,9 @@
 #!/bin/sh
 # release.sh — сборка, проверка и публикация релиза проекта-примера в Stvor. Одни и те же шаги вызывают
-# .github/workflows/release.yml, .gitlab-ci.yml и человек при ручном выпуске (README, «Выпуск без CI»).
+# .github/workflows/release.yml, .gitlab-ci.yml и человек при ручном выпуске (docs/06-release.md).
 #
-#   scripts/release.sh test               тесты api и web — стадия test Dockerfile, без сети
+#   scripts/release.sh build              локальные образы без запуска и push
+#   scripts/release.sh test               тесты компонентов — стадия test Dockerfile, без сети
 #   scripts/release.sh images             вход в реестр, buildx --push обеих архитектур, индексы в dist/
 #   scripts/release.sh render             dist/<arch>/: compose.yaml, release.template.json, parameters.yaml, CHANGELOG.md
 #   scripts/release.sh publish            ./stvor-stack-publish.sh по каждому варианту, ответы — dist/<arch>.response.json
@@ -29,7 +30,15 @@ set -eu
 
 PROG=release.sh
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-SERVICES="api web"
+# Список сборок совпадает с манифестом. Имена попадают в пути, теги и маркеры sed.
+services() {
+  jq -er '
+    .components | map(.name) |
+    if length > 0 and length == (unique | length) and
+       all(.[]; test("^[a-z0-9]+(-[a-z0-9]+)*$") and (contains("\n") | not))
+    then join(" ") else error("нужны уникальные имена компонентов вида my-app") end
+  ' "$ROOT/release/release.template.json"
+}
 DIST=${DIST:-$ROOT/dist}
 PLATFORMS=${PLATFORMS:-linux/amd64,linux/arm64}
 PUBLISH_SCRIPT=$ROOT/stvor-stack-publish.sh
@@ -91,7 +100,7 @@ arches() {
   printf '%s' "$_out"
 }
 
-upper() { printf '%s' "$1" | tr '[:lower:]' '[:upper:]'; }
+upper() { printf '%s' "$1" | tr '[:lower:]-' '[:upper:]_'; }
 
 # ---------- test ----------
 
@@ -167,9 +176,11 @@ check_compose() {
     say "docker compose нет — проверка compose.yaml пропущена"
     return 0
   fi
+  set -- -f "$1"
+  if [ -f "$ROOT/release/local.env.example" ]; then set -- --env-file "$ROOT/release/local.env.example" "$@"; fi
   env STACK_REGISTRY=registry.invalid STACK_SECRETS_DIR=/nonexistent STACK_DATA_DIR=/nonexistent \
-    STACK_ROBOT_ID=check STACK_RELEASE="$STVOR_STACK@$VERSION" DEMO_ROBOT_LABEL=check \
-    docker compose -p "stvor-$STVOR_STACK" -f "$1" config -q || die "docker compose config не принял $1"
+    STACK_ROBOT_ID=check STACK_RELEASE="$STVOR_STACK@$VERSION" \
+    docker compose -p "stvor-$STVOR_STACK" "$@" config -q || die "docker compose config не принял файл релиза"
 }
 
 cmd_render() {
@@ -179,7 +190,8 @@ cmd_render() {
   matches "$_counter" '^[1-9][0-9]{0,14}$' || die "RELEASE_COUNTER: целое ≥ 1 (в CI — номер pipeline)"
   _offset=${STVOR_COUNTER_OFFSET:-0}
   matches "$_offset" '^[0-9]{1,15}$' || die "STVOR_COUNTER_OFFSET: целое ≥ 0"
-  _counter=$((_counter + _offset))
+  _offset=$(printf '%s' "$_offset" | sed 's/^0*//')
+  _counter=$((_counter + ${_offset:-0}))
   _created=${CREATED_AT:-$(default_created_at)}
   # Время pipeline GitLab (CI_PIPELINE_CREATED_AT) — ISO 8601; иной вид (смещение, доли секунды) приводим к UTC.
   if ! matches "$_created" "$TIME_RE" && _norm=$(date -u -d "$_created" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null); then
@@ -238,7 +250,7 @@ cmd_publish() {
   need_url
   need_key
   [ -f "$PUBLISH_SCRIPT" ] || die "нет stvor-stack-publish.sh в корне репозитория (он входит в шаблон) — верните файл" \
-    "или скачайте его в портале: проект → вкладка «Публикация» → «Скачать скрипт»"
+    "или скачайте его в портале: проект → вкладка «Публикация» → «Как публиковать» → «Скачать»"
   for _arch in $(arches); do
     [ -d "$DIST/$_arch" ] || die "нет $DIST/$_arch — сначала scripts/release.sh render"
     say "публикация варианта $_arch"
@@ -250,26 +262,37 @@ cmd_publish() {
 
 # ---------- local ----------
 
-cmd_local() {
+cmd_build() {
   VERSION=${VERSION:-0.0.0-local}
   need_version
   STVOR_STACK=${STVOR_STACK:-demo}
   need_stack
+  for _svc in $SERVICES; do
+    say "сборка $_svc для этой машины"
+    docker buildx build --load --build-arg "DEMO_VERSION=$VERSION" -t "stvor-stack-example-$_svc:local" "$ROOT/$_svc"
+  done
+}
+
+cmd_local() {
+  cmd_build
   _out=$DIST/local
   _project=stvor-$STVOR_STACK-local
   mkdir -p "$_out/secrets"
   set --
   for _svc in $SERVICES; do
-    say "сборка $_svc для этой машины"
-    docker buildx build --load --build-arg "DEMO_VERSION=$VERSION" -t "stvor-stack-example-$_svc:local" "$ROOT/$_svc"
     set -- "$@" -e "s|[$]{STACK_REGISTRY:?}/projects/__STACK__/$_svc:__VERSION__@__$(upper "$_svc")_DIGEST__|stvor-stack-example-$_svc:local|"
   done
   sed "$@" "$ROOT/release/compose.release.yaml" >"$_out/compose.yaml"
   if grep -Eq '__[A-Z0-9_]+__' "$_out/compose.yaml"; then die "в $_out/compose.yaml остались маркеры"; fi
-  # Фиктивный секрет: файл 0444, как его кладёт агент; значение случайное и никуда не выводится.
-  if [ ! -s "$_out/secrets/api_token" ]; then
-    od -An -tx1 -N16 /dev/urandom | tr -d ' \n' >"$_out/secrets/api_token"
-    chmod 0444 "$_out/secrets/api_token"
+  # Только случайные локальные значения, по одному имени на строку.
+  if [ -f "$ROOT/release/local-secrets.txt" ]; then
+    while IFS= read -r name; do
+      matches "$name" '^[a-zA-Z0-9_-]+$' || die "недопустимое имя локального секрета"
+      if [ ! -s "$_out/secrets/$name" ]; then
+        od -An -tx1 -N16 /dev/urandom | tr -d ' \n' >"$_out/secrets/$name"
+        chmod 0444 "$_out/secrets/$name"
+      fi
+    done <"$ROOT/release/local-secrets.txt"
   fi
   cat >"$_out/stack.env" <<EOF
 STACK_REGISTRY=registry.invalid
@@ -277,14 +300,15 @@ STACK_SECRETS_DIR=$_out/secrets
 STACK_DATA_DIR=$_out/data
 STACK_ROBOT_ID=local
 STACK_RELEASE=$STVOR_STACK@$VERSION
-DEMO_ROBOT_LABEL=${DEMO_ROBOT_LABEL:-local-robot}
-DEMO_COLOR=${DEMO_COLOR:-blue}
 EOF
+  if [ -f "$ROOT/release/local.env.example" ]; then
+    cat "$ROOT/release/local.env.example" >>"$_out/stack.env"
+  fi
   set -- docker compose -p "$_project" --env-file "$_out/stack.env" -f "$_out/compose.yaml"
   "$@" config -q
   "$@" up -d --wait --pull never --no-build
-  say "проект запущен: http://127.0.0.1:18080/ (остановить: docker compose -p $_project -f dist/local/compose.yaml down)"
-  if command -v curl >/dev/null 2>&1; then curl -fsS http://127.0.0.1:18080/ >/dev/null && say "страница отвечает 200"; fi
+  "$@" ps
+  say "остановить: STVOR_STACK=$STVOR_STACK make down"
 }
 
 usage() {
@@ -300,6 +324,13 @@ main() {
     exit 2
   }
   case $1 in
+    test | images | render | local | build | all)
+      SERVICES=$(services) || die "проверьте components в release.template.json"
+      for _name in $SERVICES; do
+        [ -f "$ROOT/$_name/Dockerfile" ] || die "нет $_name/Dockerfile"
+      done ;;
+  esac
+  case $1 in
     test) cmd_test ;;
     images) cmd_images ;;
     render) cmd_render ;;
@@ -310,6 +341,7 @@ main() {
       cmd_render
       cmd_publish
       ;;
+    build) cmd_build ;;
     local) cmd_local ;;
     -h | --help) usage ;;
     *)

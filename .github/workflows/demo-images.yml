@@ -1,25 +1,14 @@
 # Образы примера в GHCR — api, web и пакет релиза версий 1.0.0, 1.1.0, 1.2.0 (linux/amd64 и linux/arm64) для
 # проверок, которым нужен настоящий стек. Публикует только ручной запуск («Run workflow»): теги
 # demo-<версия>-<sha12> неизменяемы, существующий тег не перезаписывается, потребители берут образ по digest.
-# Таблица digest (lock) — в сводке запуска и артефактом demo-images-lock. Подробности — README, «Образы примера в GHCR».
+# Таблица digest (lock) — в сводке запуска и артефактом demo-images-lock.
 #
-# Pull request с правкой сборки проходит те же шаги без входа в реестр и без отправки.
+# Проверка патчей на pull request входит в ci.yml.
 # Токен — только встроенный GITHUB_TOKEN; запись пакетов есть только у задания publish.
 name: demo-images
 
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - .github/workflows/demo-images.yml
-      - scripts/demo-images.sh
-      - scripts/release.sh
-      - scripts/test-release.sh
-      - stvor-stack-publish.sh
-      - release/**
-      - demo/**
-      - api/**
-      - web/**
 
 permissions:
   contents: read
@@ -32,32 +21,7 @@ env:
   PLATFORMS: linux/amd64,linux/arm64
 
 jobs:
-  check:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Самопроверка скрипта
-        run: sh scripts/demo-images.sh --self-test
-
-      - name: Проверка публикации и шаблонов
-        run: |
-          sh scripts/test-release.sh
-          sh stvor-stack-publish.sh --self-test
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Тесты и сборка трёх версий без отправки
-        run: sh scripts/demo-images.sh build
-
   publish:
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
