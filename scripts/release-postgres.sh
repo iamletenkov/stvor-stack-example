@@ -145,7 +145,7 @@ push_and_render() {
   jq -e --arg commit "$commit" '.commit == $commit' "$lock" >/dev/null \
     || die "HEAD изменился после pg-build"
   temp=$(mktemp -d)
-  trap 'rm -f "$temp/push" "$temp/digests.json"; rmdir "$temp"' EXIT
+  trap 'rm -f "$temp/push" "$temp/digests.json" "$temp/manifest" "$temp/platform"; rmdir "$temp"' EXIT
   digests='{}'
   image_ids='{}'
   # Проверка всех локальных платформ до первого push.
@@ -168,17 +168,21 @@ push_and_render() {
     pushed=$(sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\) size:.*/\1/p' "$temp/push")
     matches "$pushed" '^sha256:[0-9a-f]{64}$' || die "Docker не вернул digest $service"
     [ "$(image_id "$remote")" = "$id" ] || die "тег $service изменился во время push"
-    target=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$remote")
+    docker buildx imagetools inspect --raw "$remote" >"$temp/manifest"
+    target=sha256:$(sha256sum "$temp/manifest" | cut -d ' ' -f1)
     [ "$target" = "$pushed" ] || die "тег $service в реестре указывает на другой digest"
-    manifest=$(docker buildx imagetools inspect --raw "${remote%:*}@$pushed")
-    digest=$(printf '%s\n' "$manifest" | jq -er --arg arch "$arch" --arg pushed "$pushed" '
+    digest=$(jq -er --arg arch "$arch" --arg pushed "$pushed" '
       if has("manifests") then
         [.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch)] |
         if length == 1 then .[0].digest else error("ожидается один platform manifest") end
       elif has("config") and has("layers") then $pushed
       else error("неизвестный тип манифеста") end
-    ') || die "digest $service"
-    config=$(docker buildx imagetools inspect --raw "${remote%:*}@$digest" | jq -er '.config.digest')
+    ' "$temp/manifest") || die "digest $service"
+    matches "$digest" '^sha256:[0-9a-f]{64}$' || die "некорректный digest манифеста $service"
+    docker buildx imagetools inspect --raw "${remote%:*}@$digest" >"$temp/platform"
+    [ "sha256:$(sha256sum "$temp/platform" | cut -d ' ' -f1)" = "$digest" ] \
+      || die "содержимое манифеста $service не совпало с digest"
+    config=$(jq -er '.config.digest' "$temp/platform")
     expected=$(jq -er --arg svc "$service" '.images[$svc].config' "$lock")
     [ "$config" = "$expected" ] || die "конфигурация $service в реестре отличается от сборки"
     digests=$(printf '%s\n' "$digests" | jq -c --arg service "$service" --arg digest "$digest" '.[$service] = $digest')
