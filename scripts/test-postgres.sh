@@ -7,10 +7,17 @@ cd "$root"
 # Все ресурсы принадлежат одному временно́му проекту Compose.
 run=$(mktemp -d)
 output=$run/out/0.1.0-test/amd64
+metadata_version=1.2.3-00rc.2+build.007
+max_version=$(printf '1.2.3-a%057d' 0)
 cleanup() {
-  rm -f "$run/digests.json" "$output/compose.yaml" "$output/release.json" "$output/parameters.yaml" \
-    "$output/CHANGELOG.md" "$output/SHA256SUMS"
-  rmdir "$output" "$run/out/0.1.0-test" "$run/out" "$run" 2>/dev/null || true
+  for tag in 0.1.0-test "$metadata_version" "$max_version"; do
+    directory=$run/out/$tag/amd64
+    rm -f "$directory/compose.yaml" "$directory/release.json" "$directory/parameters.yaml" \
+      "$directory/CHANGELOG.md" "$directory/SHA256SUMS"
+    rmdir "$directory" "$run/out/$tag" 2>/dev/null || true
+  done
+  rm -f "$run/digests.json" "$run/bin/docker"
+  rmdir "$run/bin" "$run/out" "$run" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -18,6 +25,21 @@ git_commit=$(git rev-parse HEAD)
 export SOURCE_COMMIT="$git_commit"
 export VERSION=0.1.0-test RELEASE_COUNTER=1 STVOR_STACK=pg-test
 export DIST="$run/out"
+
+mkdir "$run/bin"
+printf '#!/bin/sh\necho "Docker был вызван при проверке версии" >&2\nexit 1\n' >"$run/bin/docker"
+chmod 0755 "$run/bin/docker"
+for invalid in v1.2.3 01.2.3 1.02.3 1.2.03 1.2.3- 1.2.3-01 1.2.3-rc.01 1.2.3-rc..2 1.2.3-rc. \
+    1.2.3+ 1.2.3+build..7 1.2.3+build. "${max_version}z"; do
+  if message=$(PATH="$run/bin:$PATH" VERSION="$invalid" sh scripts/release-postgres.sh build 2>&1); then
+    printf 'Принята неверная версия %s\n' "$invalid" >&2
+    exit 1
+  fi
+  case "$message" in
+    *"VERSION"*) ;;
+    *) printf 'Поздний отказ на версии %s: %s\n' "$invalid" "$message" >&2; exit 1 ;;
+  esac
+done
 
 ! sh scripts/release-postgres.sh render /nonexistent || exit 1
 test ! -e "$output"
@@ -35,3 +57,9 @@ jq -e --arg d "$digest" '
 ' "$output/release.json" >/dev/null
 (cd "$output" && sha256sum --check SHA256SUMS)
 ! sh scripts/release-postgres.sh render "$run/digests.json" || exit 1
+
+VERSION="$metadata_version" sh scripts/release-postgres.sh render "$run/digests.json"
+jq -e --arg v "$metadata_version" '
+  .version == $v and all(.images[]; contains(":1.2.3-00rc.2_build.007-pg-amd64@"))
+' "$DIST/$metadata_version/amd64/release.json" >/dev/null
+VERSION="$max_version" sh scripts/release-postgres.sh render "$run/digests.json"

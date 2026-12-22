@@ -20,8 +20,14 @@ matches() {
 }
 
 need_version() {
-  matches "$version" '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$' \
-    && [ "${#version}" -le 96 ] || die "укажите VERSION в формате SemVer без префикса v"
+  # SemVer 2.0 и ограничение поля version в контракте Створа.
+  number='(0|[1-9][0-9]*)'
+  prerelease="($number|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+  metadata='[0-9A-Za-z-]+'
+  if [ "${#version}" -gt 64 ] \
+    || ! LC_ALL=C matches "$version" "^$number\.$number\.$number(-$prerelease(\.$prerelease)*)?(\+$metadata(\.$metadata)*)?$"; then
+    die "VERSION: SemVer без префикса v, до 64 символов"
+  fi
   case "$arch" in amd64 | arm64) ;; *) die "PG_ARCH: amd64 или arm64";; esac
 }
 
@@ -33,7 +39,7 @@ need_target() {
   registry=registry.${host%/}
 }
 
-local_tag() { printf 'stvor-pg-example/%s:%s-%s' "$1" "$version" "$arch"; }
+local_tag() { printf 'stvor-pg-example/%s:%s-%s' "$1" "$tag_version" "$arch"; }
 
 verify_source() {
   commit=$(git -C "$root" rev-parse HEAD)
@@ -193,7 +199,9 @@ push_and_render() {
 }
 
 need_version
-tag=$version-pg-$arch
+# В Docker-теге нельзя использовать «+», а в SemVer не бывает «_».
+tag_version=$(printf '%s' "$version" | tr '+' '_')
+tag=$tag_version-pg-$arch
 output=$dist/$version/$arch
 lock=$dist/build/$version-$arch.json
 case ${1:-} in
