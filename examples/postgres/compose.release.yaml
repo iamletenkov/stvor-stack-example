@@ -1,0 +1,56 @@
+services:
+  db:
+    image: ${STACK_REGISTRY:?}/projects/__STACK__/db:__TAG__@__DB_DIGEST__
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: demo
+      POSTGRES_USER: demo
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    secrets: [pg_password]
+    volumes:
+      - pg-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "demo", "-d", "demo"]
+      interval: 3s
+      timeout: 2s
+      retries: 5
+      start_period: 10s
+
+  api:
+    image: ${STACK_REGISTRY:?}/projects/__STACK__/api:__TAG__@__API_DIGEST__
+    pull_policy: never
+    restart: unless-stopped
+    user: "10001:10001"
+    environment:
+      DEMO_ROBOT_LABEL: ${DEMO_ROBOT_LABEL:?}
+    secrets: [pg_password]
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/healthz', timeout=5).close()"]
+      interval: 5s
+      timeout: 6s
+      retries: 3
+
+  web:
+    image: ${STACK_REGISTRY:?}/projects/__STACK__/web:__TAG__@__WEB_DIGEST__
+    pull_policy: never
+    restart: unless-stopped
+    user: "10001:10001"
+    environment:
+      DEMO_POSTGRES: "1"
+    ports:
+      - "127.0.0.1:${DEMO_HTTP_PORT:?}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  pg-data: {}
+
+secrets:
+  pg_password:
+    file: ${STACK_SECRETS_DIR:?}/pg_password

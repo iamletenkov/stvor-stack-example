@@ -1,0 +1,20 @@
+schema: 1
+parameters:
+  - name: DEMO_ROBOT_LABEL
+    title: Имя машины на странице
+    type: string
+    scope: robot
+    required: true
+    autofill: robot.name
+  - name: DEMO_HTTP_PORT
+    title: Порт страницы на машине
+    type: integer
+    scope: robot
+    required: true
+    min: 1024
+    max: 65535
+secrets:
+  - name: pg_password
+    title: Пароль PostgreSQL
+    scope: robot
+    required: true

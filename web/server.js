@@ -71,11 +71,13 @@ dt{font-weight:bold;margin-top:1rem}dd{margin-left:0;overflow-wrap:anywhere}</st
 <dl>${greeting}<dt>Версия api</dt><dd>${escapeHtml(status.version)}</dd>
 <dt>Робот</dt><dd>${escapeHtml(status.DEMO_ROBOT_LABEL)}</dd>
 <dt>Цвет</dt><dd>${color}</dd>
-<dt>Секрет api_token задан</dt><dd>${status.api_token_present}</dd>
+${status.database === 'postgresql'
+    ? `<dt>Идентификатор записи PostgreSQL</dt><dd>${escapeHtml(status.database_id)}</dd>`
+    : `<dt>Секрет api_token задан</dt><dd>${status.api_token_present}</dd>`}
 <dt>Число запусков api</dt><dd>${status.start_count}</dd></dl></body></html>`;
 }
 
-function createServer({ apiUrl = 'http://api:8080', version = '0.0.0-dev', timeoutMs = 2000 } = {}) {
+function createServer({ apiUrl = 'http://api:8080', version = '0.0.0-dev', timeoutMs = 2000, postgres = false } = {}) {
   return http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -86,6 +88,18 @@ function createServer({ apiUrl = 'http://api:8080', version = '0.0.0-dev', timeo
     } else if (req.url === '/healthz') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true }));
+    } else if (postgres && (req.url === '/status' || req.url === '/health')) {
+      try {
+        const status = await getStatus(apiUrl, timeoutMs);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(req.url === '/health' ? { ok: true } : {
+          name: status.DEMO_ROBOT_LABEL, version: status.version,
+          starts: status.start_count, database_id: status.database_id,
+        }));
+      } catch {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'database_unavailable' }));
+      }
     } else if (req.url === '/') {
       try {
         const status = await getStatus(apiUrl, timeoutMs);
@@ -120,7 +134,9 @@ function main() {
   }
   const config = JSON.parse(readFileSync(join(__dirname, 'build-config.json'), 'utf8'));
   if (typeof config.version !== 'string') throw new Error('Invalid build configuration');
-  createServer({ version: config.version, apiUrl: values['api-url'] }).listen(Number(values.port), values.host);
+  const postgres = process.env.DEMO_POSTGRES === '1';
+  createServer({ version: config.version, apiUrl: values['api-url'], postgres, timeoutMs: postgres ? 5000 : 2000 })
+    .listen(Number(values.port), values.host);
 }
 
 if (require.main === module) main();

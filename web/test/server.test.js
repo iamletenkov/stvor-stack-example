@@ -116,3 +116,26 @@ test('неизвестный путь возвращает 404', async (t) => {
   const url = await listen(t, createServer());
   assert.equal((await request(url + '/missing')).code, 404);
 });
+
+test('профиль PostgreSQL публикует только сведения о версии и записи', async (t) => {
+  const databaseId = 'c3ad7533-c3f0-4461-8c77-54afb6dc9393';
+  const apiUrl = await upstream(t, {
+    ...status, database: 'postgresql', database_id: databaseId, secret: 'private-test-data',
+  });
+  const url = await listen(t, createServer({ apiUrl, postgres: true }));
+  const result = await request(url + '/status');
+  assert.equal(result.code, 200);
+  assert.deepEqual(JSON.parse(result.body), {
+    name: status.DEMO_ROBOT_LABEL, version: status.version, starts: status.start_count,
+    database_id: databaseId,
+  });
+  assert.equal((await request(url + '/health')).code, 200);
+});
+
+test('проверка PostgreSQL показывает недоступность БД и скрывает upstream body', async (t) => {
+  const apiUrl = await upstream(t, { error: 'private-test-data' }, 503);
+  const url = await listen(t, createServer({ apiUrl, postgres: true }));
+  const result = await request(url + '/health');
+  assert.equal(result.code, 503);
+  assert.deepEqual(JSON.parse(result.body), { error: 'database_unavailable' });
+});

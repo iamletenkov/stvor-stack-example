@@ -28,5 +28,6 @@ make down
 | Проверять изменения и выпускать по тегу | [GitHub и GitLab](docs/04-ci.md) · [Версии](docs/05-versioning.md) |
 | Доставить обновление | [Публикация](docs/06-release.md) · [Назначение и откат](docs/07-deployment.md) |
 | Разобрать сбой | [Диагностика](docs/09-troubleshooting.md) · [Учебный откат](docs/10-demo.md) |
+| Вручную выпустить приложение с базой данных | [Пример с PostgreSQL](docs/11-postgres.md) |
 
 [Команды Make](Makefile) · [История версий](CHANGELOG.md) · [Лицензия](LICENSE)

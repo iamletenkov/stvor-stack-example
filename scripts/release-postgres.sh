@@ -1,0 +1,204 @@
+#!/bin/sh
+# Три ручных шага для примера PostgreSQL. Вход в реестр выполняется локальным Docker.
+set -eu
+
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+files=$root/examples/postgres
+version=${VERSION:-}
+arch=${PG_ARCH:-amd64}
+stack=${STVOR_STACK:-}
+url=${STVOR_URL:-}
+dist=${DIST:-$root/dist/pg}
+services="api web db"
+
+die() { printf 'release-postgres: %s\n' "$*" >&2; exit 2; }
+
+matches() {
+  case $1 in *'
+'*) return 1 ;; esac
+  printf '%s\n' "$1" | grep -Eq -- "$2"
+}
+
+need_version() {
+  matches "$version" '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$' \
+    && [ "${#version}" -le 96 ] || die "укажите VERSION в формате SemVer без префикса v"
+  case "$arch" in amd64 | arm64) ;; *) die "PG_ARCH: amd64 или arm64";; esac
+}
+
+need_target() {
+  matches "$stack" '^[a-z0-9][a-z0-9-]{1,39}$' || die "укажите STVOR_STACK, слаг проекта"
+  matches "$url" '^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[0-9]{1,5})?/?$' \
+    || die "укажите STVOR_URL, HTTPS-адрес портала без пути"
+  host=${url#https://}
+  registry=registry.${host%/}
+}
+
+local_tag() { printf 'stvor-pg-example/%s:%s-%s' "$1" "$version" "$arch"; }
+
+verify_source() {
+  commit=$(git -C "$root" rev-parse HEAD)
+  [ "${SOURCE_COMMIT:-$commit}" = "$commit" ] || die "SOURCE_COMMIT должен совпадать с HEAD"
+}
+
+require_clean() {
+  [ -z "$(git -C "$root" status --porcelain --untracked-files=normal)" ] \
+    || die "для выпуска зафиксируйте изменения в Git"
+}
+
+image_id() { docker image inspect "$1" --format '{{.Id}}'; }
+
+build() {
+  verify_source
+  require_clean
+  mkdir -p "$dist/build"
+  temp=$(mktemp -d "$dist/build/.record.XXXXXX")
+  trap 'rm -f "$temp/metadata.json" "$temp/record.json"; rmdir "$temp"' EXIT
+  images='{}'
+  for service in $services; do
+    case "$service" in
+      api) context=$files/api; set -- --target runtime --build-arg "DEMO_VERSION=$version" ;;
+      web) context=$root/web; set -- --target runtime --build-arg "DEMO_VERSION=$version" ;;
+      db) context=$files/db; set -- ;;
+    esac
+    ref=$(local_tag "$service")
+    docker buildx build --platform "linux/$arch" --provenance=false --sbom=false --load \
+      --metadata-file "$temp/metadata.json" "$@" -t "$ref" "$context"
+    config=$(jq -er '."containerimage.config.digest"' "$temp/metadata.json")
+    matches "$config" '^sha256:[0-9a-f]{64}$' || die "в метаданных нет digest конфигурации $service"
+    id=$(image_id "$ref")
+    images=$(printf '%s\n' "$images" | jq -c --arg service "$service" --arg id "$id" --arg config "$config" \
+      '.[$service] = {id: $id, config: $config}')
+  done
+  [ "$commit" = "$(git -C "$root" rev-parse HEAD)" ] || die "HEAD изменился во время сборки"
+  require_clean
+  jq -n --arg commit "$commit" --argjson images "$images" '{commit: $commit, images: $images}' >"$temp/record.json"
+  mv -T -- "$temp/record.json" "$lock"
+}
+
+verify_metadata() {
+  verify_source
+  counter=${RELEASE_COUNTER:-}
+  repo=${SOURCE_REPO:-https://github.com/iamletenkov/stvor-stack-example}
+  timestamp=$(git -C "$root" log -1 --format=%ct "$commit") || die "нет коммита SOURCE_COMMIT"
+  created=${CREATED_AT:-$(date -u -d "@$timestamp" +%Y-%m-%dT%H:%M:%SZ)}
+  matches "$stack" '^[a-z0-9][a-z0-9-]{1,39}$' || die "укажите STVOR_STACK, слаг проекта"
+  matches "$repo" '^https://[A-Za-z0-9.:-]+/[a-zA-Z0-9._/-]+$' || die "укажите SOURCE_REPO без учётных данных"
+  matches "$commit" '^[0-9a-f]{40,64}$' || die "укажите полную ревизию SOURCE_COMMIT"
+  matches "$created" '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' || die "нужно время выпуска в UTC"
+  matches "$counter" '^[1-9][0-9]{0,14}$' || die "укажите положительный RELEASE_COUNTER"
+  [ ! -e "$output" ] || die "каталог выпуска существует: $output"
+}
+
+render() {
+  verify_metadata
+  digests=$(jq -ces '
+    if length == 1 and (.[0] | type == "object" and keys == ["api", "db", "web"] and
+      all(.[]; type == "string" and length == 71 and test("^sha256:[0-9a-f]{64}$")))
+    then .[0] else error("нужны platform digest для api, db и web") end
+  ' "$1") || die "проверьте файл digest"
+
+  mkdir -p "$dist/$version"
+  umask 077
+  stage=$(mktemp -d "$dist/$version/.stage.XXXXXX")
+  trap 'rm -f "$stage/compose.yaml" "$stage/release.json" "$stage/parameters.yaml" "$stage/CHANGELOG.md" "$stage/SHA256SUMS"; rmdir "$stage"' EXIT
+
+  set -- -e "s|__STACK__|$stack|g" -e "s|__TAG__|$tag|g"
+  for service in $services; do
+    digest=$(printf '%s\n' "$digests" | jq -r --arg svc "$service" '.[$svc]')
+    marker=$(printf '%s' "$service" | tr '[:lower:]' '[:upper:]')
+    set -- "$@" -e "s|__${marker}_DIGEST__|$digest|g"
+  done
+  sed "$@" "$files/compose.release.yaml" >"$stage/compose.yaml"
+  STACK_REGISTRY=registry.invalid STACK_SECRETS_DIR=/nonexistent DEMO_ROBOT_LABEL=check DEMO_HTTP_PORT=18080 \
+    docker compose --env-file /dev/null -f "$stage/compose.yaml" config -q
+  cp "$files/parameters.yaml" "$stage/parameters.yaml"
+  printf '# %s\n\nУчебный выпуск web, API и PostgreSQL.\n' "$version" >"$stage/CHANGELOG.md"
+  compose_hash=$(sha256sum "$stage/compose.yaml" | cut -d ' ' -f1)
+  parameters_hash=$(sha256sum "$stage/parameters.yaml" | cut -d ' ' -f1)
+  jq -n --arg stack "$stack" --arg version "$version" --arg tag "$tag" --arg arch "$arch" \
+    --arg created "$created" --arg repo "$repo" --arg commit "$commit" --argjson counter "$counter" \
+    --arg csum "$compose_hash" --arg psum "$parameters_hash" --argjson digests "$digests" '
+      def ref($service): "projects/\($stack)/\($service):\($tag)@\($digests[$service])";
+      ["api", "db", "web"] as $services |
+      {schema: 2, stack: $stack, version: $version, variant: "postgres-\($arch)",
+       release_counter: $counter, created_at: $created,
+       source: {repo: $repo, commit: $commit, pipeline: null},
+       components: ($services | map({name: ., image: ref(.), repo: $repo, commit: $commit, version: $version})),
+       images: ($services | map(ref(.))),
+       compose: {file: "compose.yaml", digest: "sha256:\($csum)"},
+       parameters: {file: "parameters.yaml", digest: "sha256:\($psum)"},
+       compat: {arch: $arch, l4t: null, os: null, min_agent: "5.13.0"},
+       data: {schema_version: 1, migrations: [], requires_from: null, rollback_floor: null},
+       flags: {security: false, lte_allowed: false}, health: {window_seconds: 120}}
+    ' >"$stage/release.json"
+  (cd "$stage" && sha256sum release.json compose.yaml parameters.yaml CHANGELOG.md > SHA256SUMS)
+  mv -T -- "$stage" "$output"
+  trap - EXIT
+  printf '%s\n' "$output"
+}
+
+push_and_render() {
+  need_target
+  verify_metadata
+  require_clean
+  [ -f "$lock" ] || die "нет записи о сборке: выполните pg-build с тем же DIST"
+  jq -e --arg commit "$commit" '.commit == $commit' "$lock" >/dev/null \
+    || die "HEAD изменился после pg-build"
+  temp=$(mktemp -d)
+  trap 'rm -f "$temp/push" "$temp/digests.json"; rmdir "$temp"' EXIT
+  digests='{}'
+  image_ids='{}'
+  # Проверка всех локальных платформ до первого push.
+  for service in $services; do
+    platform=$(docker image inspect "$(local_tag "$service")" --format '{{.Os}}/{{.Architecture}}')
+    [ "$platform" = "linux/$arch" ] || die "не та платформа у $service, повторите pg-build"
+    id=$(image_id "$(local_tag "$service")")
+    jq -e --arg service "$service" --arg id "$id" '.images[$service] | .id == $id or .config == $id' "$lock" \
+      >/dev/null || die "локальный тег $service изменился после pg-build"
+    image_ids=$(printf '%s\n' "$image_ids" | jq -c --arg service "$service" --arg id "$id" '.[$service] = $id')
+  done
+  for service in $services; do
+    remote=$registry/projects/$stack/$service:$tag
+    id=$(printf '%s\n' "$image_ids" | jq -er --arg svc "$service" '.[$svc]')
+    matches "$id" '^sha256:[0-9a-f]{64}$' || die "неверный ID $service в записи о сборке"
+    docker tag "$id" "$remote"
+    [ "$(image_id "$remote")" = "$id" ] || die "тег $service изменился перед push"
+    if ! docker push "$remote" >"$temp/push"; then cat "$temp/push" >&2; die "push $service"; fi
+    cat "$temp/push"
+    pushed=$(sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\) size:.*/\1/p' "$temp/push")
+    matches "$pushed" '^sha256:[0-9a-f]{64}$' || die "Docker не вернул digest $service"
+    [ "$(image_id "$remote")" = "$id" ] || die "тег $service изменился во время push"
+    target=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$remote")
+    [ "$target" = "$pushed" ] || die "тег $service в реестре указывает на другой digest"
+    manifest=$(docker buildx imagetools inspect --raw "${remote%:*}@$pushed")
+    digest=$(printf '%s\n' "$manifest" | jq -er --arg arch "$arch" --arg pushed "$pushed" '
+      if has("manifests") then
+        [.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch)] |
+        if length == 1 then .[0].digest else error("ожидается один platform manifest") end
+      elif has("config") and has("layers") then $pushed
+      else error("неизвестный тип манифеста") end
+    ') || die "digest $service"
+    config=$(docker buildx imagetools inspect --raw "${remote%:*}@$digest" | jq -er '.config.digest')
+    expected=$(jq -er --arg svc "$service" '.images[$svc].config' "$lock")
+    [ "$config" = "$expected" ] || die "конфигурация $service в реестре отличается от сборки"
+    digests=$(printf '%s\n' "$digests" | jq -c --arg service "$service" --arg digest "$digest" '.[$service] = $digest')
+  done
+  printf '%s\n' "$digests" >"$temp/digests.json"
+  # Подпроцесс render обеспечивает собственную уборку временного каталога.
+  sh "$0" render "$temp/digests.json"
+}
+
+need_version
+tag=$version-pg-$arch
+output=$dist/$version/$arch
+lock=$dist/build/$version-$arch.json
+case ${1:-} in
+  build) build ;;
+  push) push_and_render ;;
+  render) [ "$#" -eq 2 ] || die "render ожидает файл JSON с platform digest"; render "$2" ;;
+  publish)
+    need_target
+    sh "$root/stvor-stack-publish.sh" --url "$url" --stack "$stack" --version "$version" \
+      --variant "postgres-$arch" --dir "$output" ;;
+  *) die "действия: build, push, render, publish" ;;
+esac
