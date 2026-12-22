@@ -56,6 +56,17 @@ jq -e --arg d "$digest" '
   ([.images[] | endswith("@" + $d)] | all)
 ' "$output/release.json" >/dev/null
 (cd "$output" && sha256sum --check SHA256SUMS)
+summary=$(STVOR_STACK_KEY=must-not-appear PATH="$run/bin:$PATH" sh scripts/release-postgres.sh inspect)
+for expected in pg-test 0.1.0-test postgres-amd64 "$git_commit" "$digest" DEMO_ROBOT_LABEL DEMO_HTTP_PORT pg_password; do
+  printf '%s\n' "$summary" | grep -Fq "$expected"
+done
+case "$summary" in *must-not-appear*) exit 1 ;; esac
+! STVOR_STACK=other sh scripts/release-postgres.sh inspect || exit 1
+! RELEASE_COUNTER=5 sh scripts/release-postgres.sh inspect || exit 1
+printf '\n' >>"$output/CHANGELOG.md"
+! sh scripts/release-postgres.sh inspect || exit 1
+if message=$(STVOR_URL=https://stvor.invalid sh scripts/release-postgres.sh publish 2>&1); then exit 1; fi
+case "$message" in *SHA256SUMS*) ;; *) echo "Пакет должен проверяться до регистрации" >&2; exit 1 ;; esac
 ! sh scripts/release-postgres.sh render "$run/digests.json" || exit 1
 
 VERSION="$metadata_version" sh scripts/release-postgres.sh render "$run/digests.json"

@@ -1,14 +1,19 @@
 .DEFAULT_GOAL := help
 .PHONY: help dev down lint test check ci build release publish
-.PHONY: pg-check pg-test pg-build pg-push pg-render pg-publish pg-smoke
+.PHONY: pg-check pg-test pg-build pg-push pg-render pg-inspect pg-register pg-publish pg-smoke
 help:
 	@echo 'make dev / down    Запустить или остановить локальный Compose'
 	@echo 'make check / test  Проверить шаблоны без Docker / запустить тесты сервисов'
 	@echo 'make ci / build    Все проверки / локальная сборка без отправки'
 	@echo 'make release       Собрать и опубликовать релиз (docs/06-release.md)'
 	@echo 'make publish       Повторить публикацию из dist/'
-	@echo 'make pg-build / pg-push / pg-publish   Выпустить пример с PostgreSQL'
-	@echo 'make pg-render / pg-check / pg-test   Собрать или проверить пакет примера, запустить тесты API'
+	@echo 'Пример с PostgreSQL (docs/11-postgres.md)'
+	@echo 'make pg-build      Собрать три образа локально'
+	@echo 'make pg-push       Загрузить образы в реестр и подготовить пакет'
+	@echo 'make pg-inspect    Проверить готовый пакет и показать состав без сети'
+	@echo 'make pg-register   Зарегистрировать пакет в Створе (синоним pg-publish)'
+	@echo 'make pg-render     Подготовить пакет по готовым PG_DIGESTS без отправки'
+	@echo 'make pg-check / pg-test / pg-smoke   Проверить пакет, API и локальный откат'
 
 dev:
 	sh scripts/release.sh local
@@ -53,7 +58,10 @@ pg-push:
 pg-render:
 	sh scripts/release-postgres.sh render "$$PG_DIGESTS"
 
-pg-publish:
+pg-inspect:
+	sh scripts/release-postgres.sh inspect
+
+pg-register pg-publish:
 	sh scripts/release-postgres.sh publish
 
 pg-smoke:

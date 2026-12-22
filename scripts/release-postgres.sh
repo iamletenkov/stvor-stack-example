@@ -198,6 +198,35 @@ push_and_render() {
   sh "$0" render "$temp/digests.json"
 }
 
+inspect_package() (
+  cd "$output" || die "сначала подготовьте пакет через pg-push или pg-render"
+  for file in release.json compose.yaml parameters.yaml CHANGELOG.md SHA256SUMS; do
+    [ -f "$file" ] && [ ! -L "$file" ] || die "нужен обычный файл $file"
+  done
+  [ ! -e changes.json ] || die "в примере нет changes.json"
+  # Проверяем фиксированный перечень, включая описание, до запуска сетевого скрипта.
+  sums=$(sha256sum release.json compose.yaml parameters.yaml CHANGELOG.md)
+  [ "$sums" = "$(cat SHA256SUMS)" ] || die "содержимое пакета не совпадает с SHA256SUMS"
+  jq -er --arg stack "$stack" --arg version "$version" --arg arch "$arch" \
+    --arg counter "${RELEASE_COUNTER:-}" --arg tag "$tag" \
+    --arg compose "$(sha256sum <compose.yaml | cut -d ' ' -f1)" \
+    --arg params "$(sha256sum <parameters.yaml | cut -d ' ' -f1)" '
+      select(.schema == 2 and .version == $version and .stack == $stack
+        and .variant == ("postgres-" + $arch) and .compat.arch == $arch
+        and ($counter == "" or (.release_counter | tostring) == $counter)
+        and .compose.digest == ("sha256:" + $compose) and .parameters.digest == ("sha256:" + $params)
+        and (.source.commit | test("^[a-f0-9]{40,64}$"))
+        and [.components[].name] == ["api", "db", "web"]
+        and [.components[].image] == .images
+        and all(.components[]; .name as $svc | .image |
+          startswith("projects/\($stack)/\($svc):\($tag)@sha256:") and test("@sha256:[0-9a-f]{64}$")))
+      | "Проект  \(.stack)   Выпуск  \(.version)   №\(.release_counter)   Вариант  \(.variant)",
+        "Коммит  \(.source.commit)", (.components[] | "  \(.name)  \(.image)")
+    ' release.json || die "проверьте проект, версию, счётчик, архитектуру и состав пакета"
+  awk '/^parameters:/ {label="Параметр"} /^secrets:/ {label="Секрет"}
+       /^  - name: [A-Za-z0-9_]+$/ {print label, $3}' parameters.yaml
+)
+
 need_version
 # В Docker-теге нельзя использовать «+», а в SemVer не бывает «_».
 tag_version=$(printf '%s' "$version" | tr '+' '_')
@@ -207,10 +236,12 @@ lock=$dist/build/$version-$arch.json
 case ${1:-} in
   build) build ;;
   push) push_and_render ;;
+  inspect) inspect_package ;;
   render) [ "$#" -eq 2 ] || die "render ожидает файл JSON с platform digest"; render "$2" ;;
   publish)
     need_target
+    inspect_package
     sh "$root/stvor-stack-publish.sh" --url "$url" --stack "$stack" --version "$version" \
       --variant "postgres-$arch" --dir "$output" ;;
-  *) die "действия: build, push, render, publish" ;;
+  *) die "действия: build, push, render, inspect, publish" ;;
 esac
