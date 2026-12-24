@@ -92,11 +92,11 @@ verify_metadata() {
   matches "$commit" '^[0-9a-f]{40,64}$' || die "укажите полную ревизию SOURCE_COMMIT"
   matches "$created" '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' || die "нужно время выпуска в UTC"
   matches "$counter" '^[1-9][0-9]{0,14}$' || die "укажите положительный RELEASE_COUNTER"
-  [ ! -e "$output" ] || die "каталог выпуска существует: $output"
 }
 
 render() {
   verify_metadata
+  ! package_exists || die "каталог выпуска существует: $output"
   digests=$(jq -ces '
     if length == 1 and (.[0] | type == "object" and keys == ["api", "db", "web"] and
       all(.[]; type == "string" and length == 71 and test("^sha256:[0-9a-f]{64}$")))
@@ -138,31 +138,41 @@ render() {
        flags: {security: false, lte_allowed: false}, health: {window_seconds: 120}}
     ' >"$stage/release.json"
   (cd "$stage" && sha256sum release.json compose.yaml parameters.yaml CHANGELOG.md > SHA256SUMS)
+  [ "$commit" = "$(git -C "$root" rev-parse HEAD)" ] || die "HEAD изменился во время подготовки пакета"
   mv -T -- "$stage" "$output"
   trap - EXIT
   printf '%s\n' "$output"
 }
 
-push_and_render() {
-  need_target
-  verify_metadata
-  require_clean
+verify_build() {
   [ -f "$lock" ] || die "нет записи о сборке: выполните pg-build с тем же DIST"
   jq -e --arg commit "$commit" '.commit == $commit' "$lock" >/dev/null \
     || die "HEAD изменился после pg-build"
-  temp=$(mktemp -d)
-  trap 'rm -f "$temp/push" "$temp/digests.json" "$temp/manifest" "$temp/platform"; rmdir "$temp"' EXIT
-  digests='{}'
   image_ids='{}'
   # Проверка всех локальных платформ до первого push.
   for service in $services; do
     platform=$(docker image inspect "$(local_tag "$service")" --format '{{.Os}}/{{.Architecture}}')
     [ "$platform" = "linux/$arch" ] || die "не та платформа у $service, повторите pg-build"
     id=$(image_id "$(local_tag "$service")")
-    jq -e --arg service "$service" --arg id "$id" '.images[$service] | .id == $id or .config == $id' "$lock" \
-      >/dev/null || die "локальный тег $service изменился после pg-build"
+    matches "$id" '^sha256:[0-9a-f]{64}$' || die "неверный ID $service в записи о сборке"
+    jq -e --arg service "$service" --arg id "$id" '
+      .images[$service] | (.id == $id or .config == $id) and (.config | test("^sha256:[a-f0-9]{64}$"))
+    ' "$lock" >/dev/null || die "локальный тег $service изменился после pg-build"
     image_ids=$(printf '%s\n' "$image_ids" | jq -c --arg service "$service" --arg id "$id" '.[$service] = $id')
   done
+}
+
+package_exists() { [ -e "$output" ] || [ -L "$output" ]; }
+
+push_and_render() {
+  need_target
+  verify_metadata
+  ! package_exists || die "каталог выпуска существует: $output"
+  require_clean
+  verify_build
+  temp=$(mktemp -d)
+  trap 'rm -f "$temp/push" "$temp/digests.json" "$temp/manifest" "$temp/platform"; rmdir "$temp"' EXIT
+  digests='{}'
   for service in $services; do
     remote=$registry/projects/$stack/$service:$tag
     id=$(printf '%s\n' "$image_ids" | jq -er --arg svc "$service" '.[$svc]')
@@ -194,21 +204,23 @@ push_and_render() {
     digests=$(printf '%s\n' "$digests" | jq -c --arg service "$service" --arg digest "$digest" '.[$service] = $digest')
   done
   printf '%s\n' "$digests" >"$temp/digests.json"
+  require_clean
   # Подпроцесс render обеспечивает собственную уборку временного каталога.
-  sh "$0" render "$temp/digests.json"
+  SOURCE_COMMIT="$commit" sh "$0" render "$temp/digests.json"
 }
 
 inspect_package() (
+  [ ! -L "$output" ] || die "нужен обычный каталог пакета"
   cd "$output" || die "сначала подготовьте пакет через pg-push или pg-render"
   for file in release.json compose.yaml parameters.yaml CHANGELOG.md SHA256SUMS; do
     [ -f "$file" ] && [ ! -L "$file" ] || die "нужен обычный файл $file"
   done
-  [ ! -e changes.json ] || die "в примере нет changes.json"
+  [ ! -e changes.json ] && [ ! -L changes.json ] || die "в примере нет changes.json"
   # Проверяем фиксированный перечень, включая описание, до запуска сетевого скрипта.
   sums=$(sha256sum release.json compose.yaml parameters.yaml CHANGELOG.md)
   [ "$sums" = "$(cat SHA256SUMS)" ] || die "содержимое пакета не совпадает с SHA256SUMS"
   jq -er --arg stack "$stack" --arg version "$version" --arg arch "$arch" \
-    --arg counter "${RELEASE_COUNTER:-}" --arg tag "$tag" \
+    --arg counter "${RELEASE_COUNTER:-}" --arg tag "$tag" --arg commit "${SOURCE_COMMIT:-}" \
     --arg compose "$(sha256sum <compose.yaml | cut -d ' ' -f1)" \
     --arg params "$(sha256sum <parameters.yaml | cut -d ' ' -f1)" '
       select(.schema == 2 and .version == $version and .stack == $stack
@@ -216,6 +228,7 @@ inspect_package() (
         and ($counter == "" or (.release_counter | tostring) == $counter)
         and .compose.digest == ("sha256:" + $compose) and .parameters.digest == ("sha256:" + $params)
         and (.source.commit | test("^[a-f0-9]{40,64}$"))
+        and ($commit == "" or .source.commit == $commit)
         and [.components[].name] == ["api", "db", "web"]
         and [.components[].image] == .images
         and all(.components[]; .name as $svc | .image |
@@ -226,6 +239,63 @@ inspect_package() (
   awk '/^parameters:/ {label="Параметр"} /^secrets:/ {label="Секрет"}
        /^  - name: [A-Za-z0-9_]+$/ {print label, $3}' parameters.yaml
 )
+
+check_release() {
+  verify_metadata
+  need_target
+  require_clean
+  for service in "$files/api" "$files/db" "$root/web"; do
+    [ -f "$service/Dockerfile" ] || die "нет $service/Dockerfile"
+  done
+  command -v curl >/dev/null || die "установите curl"
+  docker info --format '{{.ServerVersion}}' >/dev/null
+  docker buildx version >/dev/null
+  docker compose version >/dev/null
+  STACK_REGISTRY=registry.invalid STACK_SECRETS_DIR=/nonexistent DEMO_ROBOT_LABEL=check DEMO_HTTP_PORT=18080 \
+    docker compose --env-file /dev/null -f "$files/compose.release.yaml" config -q
+  printf 'Проверен %s @ %s, linux/%s, %s/projects/%s\n' "$version" "$commit" "$arch" "$registry" "$stack"
+}
+
+inspect_ready() {
+  verify_source
+  SOURCE_COMMIT="$commit" inspect_package
+}
+
+inspect_release() {
+  if package_exists; then
+    inspect_ready
+    return
+  fi
+  verify_source
+  verify_build
+  printf 'Локальная сборка %s · linux/%s · %s\n' "$version" "$arch" "$commit"
+  jq -r '.images | to_entries[] | "  \(.key)  ID \(.value.id)  Конфигурация \(.value.config)"' "$lock"
+}
+
+push_release() {
+  if ! package_exists; then
+    push_and_render
+    return
+  fi
+  need_target
+  inspect_ready
+  refs=$(jq -er '.images[]' "$output/release.json")
+  manifest=$(mktemp)
+  trap 'rm -f "$manifest"' EXIT
+  # Проверка существующих digest. Готовый комплект при повторе остаётся прежним.
+  for ref in $refs; do
+    repository=${ref%%:*}
+    digest=${ref##*@}
+    docker buildx imagetools inspect --raw "$registry/$repository@$digest" >"$manifest"
+    [ "sha256:$(sha256sum <"$manifest" | cut -d ' ' -f1)" = "$digest" ] \
+      || die "содержимое манифеста $repository не совпало с digest"
+  done
+}
+
+register_package() {
+  sh "$root/stvor-stack-publish.sh" --url "$url" --stack "$stack" --version "$version" \
+    --variant "postgres-$arch" --dir "$output"
+}
 
 need_version
 # В Docker-теге нельзя использовать «+», а в SemVer не бывает «_».
@@ -241,7 +311,21 @@ case ${1:-} in
   publish)
     need_target
     inspect_package
-    sh "$root/stvor-stack-publish.sh" --url "$url" --stack "$stack" --version "$version" \
-      --variant "postgres-$arch" --dir "$output" ;;
+    register_package ;;
+  workflow-check) check_release ;;
+  workflow-build) build ;;
+  workflow-inspect) inspect_release ;;
+  workflow-push) push_release ;;
+  workflow-register)
+    need_target
+    inspect_ready
+    register_package ;;
+  workflow-publish)
+    need_target
+    matches "${STVOR_STACK_KEY:-}" '^sck_[a-zA-Z0-9_-]{16,128}={0,2}$' \
+      || die "укажите ключ проекта в STVOR_STACK_KEY"
+    if ! package_exists; then push_and_render; fi
+    inspect_ready
+    register_package ;;
   *) die "действия: build, push, render, inspect, publish" ;;
 esac

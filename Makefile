@@ -1,7 +1,16 @@
 .DEFAULT_GOAL := help
+export PROFILE ?= postgres
+RELEASE_TARGETS := release-check release-build release-inspect release-push release-register release-publish
+.PHONY: $(RELEASE_TARGETS)
 .PHONY: help dev down lint test check ci build release publish
 .PHONY: pg-check pg-test pg-build pg-push pg-render pg-inspect pg-register pg-publish pg-smoke
 help:
+	@echo 'Ручной выпуск (PROFILE=postgres)'
+	@echo 'make release-check     Проверить исходники, инструменты и настройки'
+	@echo 'make release-build     Подготовить образы для выпуска'
+	@echo 'make release-inspect   Показать версию, состав и образы'
+	@echo 'make release-publish   Отправить образы и зарегистрировать пакет'
+	@echo 'make release-push / release-register   Выполнить эти шаги отдельно'
 	@echo 'make dev / down    Запустить или остановить локальный Compose'
 	@echo 'make check / test  Проверить шаблоны без Docker / запустить тесты сервисов'
 	@echo 'make ci / build    Все проверки / локальная сборка без отправки'
@@ -32,7 +41,7 @@ check: lint
 test:
 	sh scripts/release.sh test
 
-ci: check test
+ci: check test pg-check
 
 build:
 	sh scripts/release.sh build
@@ -45,6 +54,7 @@ publish:
 
 pg-check:
 	sh scripts/test-postgres.sh
+	sh scripts/test-release-profile.sh
 
 pg-test:
 	docker buildx build --target test --no-cache-filter test --output type=cacheonly examples/postgres/api
@@ -66,3 +76,5 @@ pg-register pg-publish:
 
 pg-smoke:
 	sh scripts/smoke-postgres.sh
+$(RELEASE_TARGETS):
+	sh scripts/release-profile.sh "$(@:release-%=%)"
